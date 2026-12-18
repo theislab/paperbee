@@ -15,7 +15,7 @@ from .llm_filtering import LLMFilter
 from .mattermost_papers_formatter import MattermostPaperPublisher
 from .slack_papers_formatter import SlackPaperPublisher
 from .telegram_papers_formatter import TelegramPaperPublisher
-from .utils import ArticlesProcessor, PubMedClient, format_paper_columns, has_abstract
+from .utils import ArticlesProcessor, PubMedClient, format_paper_columns, has_abstract, normalize_keywords
 from .zulip_papers_formatter import ZulipPaperPublisher
 
 
@@ -239,7 +239,7 @@ class PapersFinder:
 
     @staticmethod
     def _unpublished_papers(articles: pd.DataFrame, history: List[Dict[Any, Any]]) -> pd.DataFrame:
-        """Keep the first row for each new DOI and fill its missing abstract from repeats."""
+        """Keep the first row for each new DOI, merging keywords and filling missing abstracts."""
         published = {str(record["DOI"]).strip().lower() for record in history}
         articles = articles.reset_index(drop=True)
         first_indices: Dict[str, int] = {}
@@ -254,6 +254,12 @@ class PapersFinder:
             abstract = article.get("Abstract")
             if has_abstract(abstract) and not has_abstract(articles.at[first_index, "Abstract"]):
                 articles.at[first_index, "Abstract"] = abstract
+            duplicate_keywords = normalize_keywords(article.get("Keywords"))
+            if duplicate_keywords:
+                first_keywords = normalize_keywords(articles.at[first_index, "Keywords"])
+                merged_keywords = normalize_keywords([*first_keywords, *duplicate_keywords])
+                if merged_keywords != first_keywords:
+                    articles.at[first_index, "Keywords"] = merged_keywords
         return articles.loc[list(first_indices.values())]
 
     def update_google_sheet(self, processed_articles: pd.DataFrame, row: int = 2) -> List[List[Any]]:

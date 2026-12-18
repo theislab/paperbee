@@ -145,6 +145,39 @@ async def test_daily_checks_history_before_llm_and_only_retries_rejected_papers(
     ]
 
 
+@pytest.mark.parametrize(
+    ("search_results", "keywords"),
+    [
+        pytest.param(
+            [
+                article("10.1234/a"),
+                article("10.1234/A", "Duplicate", keywords=["scRNA-seq", "snRNA-seq"]),
+            ],
+            "scRNA-seq, snRNA-seq",
+            id="first-record-missing-keywords",
+        ),
+        pytest.param(
+            [
+                article("10.1234/a", keywords=["scRNA-seq", "ECM"]),
+                article("10.1234/A", "First duplicate", keywords=[" ECM ", "snRNA-seq"]),
+                article("10.1234/a ", "Second duplicate", keywords=["scRNA-seq", "bone marrow"]),
+            ],
+            "scRNA-seq, ECM, snRNA-seq, bone marrow",
+            id="partially-overlapping-keywords",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_daily_merges_keywords_from_duplicate_dois(pipeline, search_results, keywords):
+    finder = pipeline.finder
+    pipeline.search_results["test query"] = search_results
+
+    await finder.run_daily()
+
+    pipeline.calls.model.assert_called_once_with(**model_call(f"Title: A title\nKeywords: {keywords}").kwargs)
+    pipeline.calls.insert.assert_called_once_with("Papers", [output_row(finder, "10.1234/a", keywords=keywords)], 2, 0)
+
+
 @pytest.mark.parametrize("has_search_result", [False, True], ids=["empty-search", "already-published"])
 @pytest.mark.asyncio
 async def test_daily_skips_filters_with_no_candidates(pipeline, has_search_result):
