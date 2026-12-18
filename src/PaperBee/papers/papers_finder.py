@@ -15,7 +15,7 @@ from .llm_filtering import LLMFilter
 from .mattermost_papers_formatter import MattermostPaperPublisher
 from .slack_papers_formatter import SlackPaperPublisher
 from .telegram_papers_formatter import TelegramPaperPublisher
-from .utils import ArticlesProcessor, PubMedClient
+from .utils import ArticlesProcessor, PubMedClient, format_paper_columns, has_abstract
 from .zulip_papers_formatter import ZulipPaperPublisher
 
 
@@ -133,13 +133,11 @@ class PapersFinder:
         self.ncbi_api_key: str = ncbi_api_key
 
     def find_and_process_papers(self) -> pd.DataFrame:
-        """
-        Executes the search for papers based on predefined criteria and processes them.
+        """Search and filter papers for standalone use."""
+        return format_paper_columns(self._filter_papers(self._search_papers()))
 
-        Returns:
-            pd.DataFrame: A DataFrame containing processed articles.
-        """
-
+    def _search_papers(self) -> pd.DataFrame:
+        """Search for papers and prepare their metadata."""
         articles: List[Dict[str, Any]] = []
 
         if self.query:
@@ -204,8 +202,10 @@ class PapersFinder:
         processor = ArticlesProcessor(articles, self.today_str)
         processed_articles = processor.articles
         self.logger.info(f"Found {len(processed_articles)} articles.")
+        return processed_articles
 
-        if self.llm_filtering:
+    def _filter_papers(self, processed_articles: pd.DataFrame) -> pd.DataFrame:
+        if self.llm_filtering and not processed_articles.empty:
             llm_filter = LLMFilter(
                 processed_articles,
                 llm_provider=self.llm_provider,
@@ -216,12 +216,45 @@ class PapersFinder:
             processed_articles = llm_filter.filter_articles()
             self.logger.info(f"Filtered down to {len(processed_articles)} articles using LLM.")
 
-        if self.interactive_filtering:
+        if self.interactive_filtering and not processed_articles.empty:
             cli = InteractiveCLIFilter(processed_articles)
             processed_articles = cli.filter_articles()
             self.logger.info(f"Filtered down to {len(processed_articles)} articles manually.")
 
         return processed_articles
+
+    def _read_publication_history(self) -> Tuple[GoogleSheetsUpdater, List[Dict[Any, Any]]]:
+        message = f"Could not read DOI history from Google Sheets worksheet '{self.sheet_name}'."
+        try:
+            updater = GoogleSheetsUpdater(
+                spreadsheet_id=self.spreadsheet_id,
+                credentials_json_path=self.google_credentials_json,
+            )
+            records = updater.read_sheet_data(sheet_name=self.sheet_name)
+        except Exception as exc:
+            raise RuntimeError(message) from exc
+        if records is None:
+            raise RuntimeError(message)
+        return updater, records
+
+    @staticmethod
+    def _unpublished_papers(articles: pd.DataFrame, history: List[Dict[Any, Any]]) -> pd.DataFrame:
+        """Keep the first row for each new DOI and fill its missing abstract from repeats."""
+        published = {str(record["DOI"]).strip().lower() for record in history}
+        articles = articles.reset_index(drop=True)
+        first_indices: Dict[str, int] = {}
+        for index, article in enumerate(articles.to_dict("records")):
+            doi = str(article["DOI"]).strip().lower()
+            if doi in published:
+                continue
+            if doi not in first_indices:
+                first_indices[doi] = index
+                continue
+            first_index = first_indices[doi]
+            abstract = article.get("Abstract")
+            if has_abstract(abstract) and not has_abstract(articles.at[first_index, "Abstract"]):
+                articles.at[first_index, "Abstract"] = abstract
+        return articles.loc[list(first_indices.values())]
 
     def update_google_sheet(self, processed_articles: pd.DataFrame, row: int = 2) -> List[List[Any]]:
         """
@@ -233,22 +266,14 @@ class PapersFinder:
         Returns:
             List[List[Any]]: The data that was inserted into the Google Sheet.
         """
-        gsheet_updater = GoogleSheetsUpdater(
-            spreadsheet_id=self.spreadsheet_id,
-            credentials_json_path=self.google_credentials_json,
-        )
-        gsheet_cache = gsheet_updater.read_sheet_data(sheet_name=self.sheet_name)
-        if gsheet_cache:
-            published_dois = [article["DOI"] for article in gsheet_cache]
+        if processed_articles.empty:
+            return []
 
-            processed_articles_filtered = processed_articles[~processed_articles["DOI"].isin(published_dois)]
-        else:  # Sheet is empty (the moment of deployment)
-            processed_articles_filtered = processed_articles
-
-        row_data = [list(row) for row in processed_articles_filtered.values.tolist()]
-
+        updater, history = self._read_publication_history()
+        unpublished = self._unpublished_papers(processed_articles, history)
+        row_data: List[List[Any]] = format_paper_columns(unpublished).values.tolist()
         if row_data:
-            gsheet_updater.insert_rows(sheet_name=self.sheet_name, rows_data=row_data, row=row)
+            updater.insert_rows(sheet_name=self.sheet_name, rows_data=row_data, row=row, record_count=len(history))
         return row_data
 
     def post_paper_to_slack(self, papers: List[List[str]]) -> Any:
@@ -365,8 +390,11 @@ class PapersFinder:
         Returns:
             Tuple[List[List[Any]], Any]: The papers posted and the response from the posting method.
         """
-        processed_articles = self.find_and_process_papers()
-        papers = self.update_google_sheet(processed_articles)
+        candidates = self._search_papers()
+        if not candidates.empty:
+            _, history = self._read_publication_history()
+            candidates = self._unpublished_papers(candidates, history)
+        papers = self.update_google_sheet(self._filter_papers(candidates))
 
         response_slack = None
         response_telegram = None

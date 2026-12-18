@@ -2,6 +2,8 @@ from typing import List
 
 import pandas as pd
 
+from .utils import format_keywords
+
 
 class InteractiveCLIFilter:
     def __init__(self, df: pd.DataFrame):
@@ -42,7 +44,7 @@ class InteractiveCLIFilter:
         print("\nArticle Details:")
         print(f"Title: {row['Title']}")
         print(f"Posted Date: {row['PostedDate']}")
-        print(f"Keywords: {row['Keywords']}")
+        print(f"Keywords: {format_keywords(row.get('Keywords'))}")
         print(f"Preprint: {row.get('IsPreprint', 'Not available')}")
 
         # Prompt the user to retain the article or not
