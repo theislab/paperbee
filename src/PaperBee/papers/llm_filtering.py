@@ -1,14 +1,17 @@
 import time
-from typing import List, Optional, Union
+from typing import List, Union
 
 import pandas as pd
 from ollama import Client
 from openai import OpenAI
+from openai.types.chat import ChatCompletionMessageParam
+
+from .utils import format_keywords, has_abstract
 
 
 class LLMFilter:
     """
-    A class to filter articles using an LLM (Language Model) based on titles and optional keywords.
+    A class to filter articles using an LLM based on titles, keywords, and abstracts.
 
     Args:
         df (pd.DataFrame): DataFrame containing the articles to be filtered.
@@ -51,49 +54,44 @@ class LLMFilter:
         client: Union[OpenAI, Client],
         filtering_prompt: str,
         title: str,
-        keywords: Optional[List[str]] = None,
+        keywords: object = None,
         model: str = "gpt-3.5-turbo",
+        *,
+        abstract: object = None,
     ) -> bool:
         """
-        Determines if a publication is relevant based on its title and optional keywords using an LLM.
+        Determines whether a publication is relevant using its available metadata.
 
         Args:
             client (Union[OpenAI, Client]): The client used to interact with the API (OpenAI or Client (Ollama)).
             filtering_prompt (str): The prompt used to instruct the LLM on relevance filtering.
             title (str): The title of the publication.
-            keywords (Optional[List[str]]): A list of keywords associated with the publication. Defaults to None.
+            keywords: A list of keywords or a single keyword string.
             model (str): The model to use for the API call. Defaults to "gpt-3.5-turbo".
-            use_ollama (bool): Whether to use Ollama's client instead of OpenAI. Defaults to False.
+            abstract: The full abstract, if available.
 
         Returns:
             bool: True if the publication is deemed relevant, otherwise False.
         """
-        if keywords:
-            message = f"Title of the publication: '{title}'\nKeywords: {', '.join(keywords)}"
-        else:
-            message = f"Title of the publication: '{title}'"
+        article = [f"Title: {title}"]
+        formatted_keywords = format_keywords(keywords)
+        if formatted_keywords:
+            article.append(f"Keywords: {formatted_keywords}")
+        if has_abstract(abstract):
+            article.append(f"Abstract: {abstract}")
+        messages: List[ChatCompletionMessageParam] = [
+            {"role": "system", "content": filtering_prompt},
+            {"role": "user", "content": "\n".join(article)},
+        ]
 
         if isinstance(client, Client):
             # Use Ollama
-            response = client.chat(
-                model=model,
-                messages=[
-                    {"role": "system", "content": filtering_prompt},
-                    {"role": "user", "content": message},
-                ],
-            )
-            content = response["message"]["content"]
+            ollama_response = client.chat(model=model, messages=messages)
+            content = ollama_response["message"]["content"]
         elif isinstance(client, OpenAI):
             # Use OpenAI API
-            response = client.chat.completions.create(  # type: ignore[assignment]
-                model=model,
-                messages=[
-                    {"role": "system", "content": filtering_prompt},
-                    {"role": "user", "content": message},
-                ],
-            )
-            # OpenAI returns an object with 'choices', Ollama does not
-            content = response.choices[0].message.content  # type: ignore[attr-defined]
+            openai_response = client.chat.completions.create(model=model, messages=messages)
+            content = openai_response.choices[0].message.content
         else:
             e = "Invalid client type. Use 'OpenAI' or 'Ollama'."
             raise TypeError(e)
@@ -119,6 +117,7 @@ class LLMFilter:
                 title=article["Title"],
                 keywords=article.get("Keywords"),
                 model=self.model,
+                abstract=article.get("Abstract"),
             ):
                 retained_indices.append(index)
 

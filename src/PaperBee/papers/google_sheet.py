@@ -53,17 +53,27 @@ class GoogleSheetsUpdater:
         Returns:
             Optional[Tuple[gspread.Worksheet, int]]: A tuple containing the opened sheet and number of rows, or None if failed.
         """
+        sheet_data = self._read_sheet(sheet_name)
+        if sheet_data is None:
+            return None
+        sheet, records = sheet_data
+        return sheet, len(records)
+
+    def _get_worksheet(self, sheet_name: str) -> gspread.Worksheet:
+        return self.client.open_by_key(self.spreadsheet_id).worksheet(sheet_name)
+
+    def _read_sheet(self, sheet_name: str) -> Optional[Tuple[gspread.Worksheet, List[Dict[Any, Any]]]]:
         try:
-            sheet = self.client.open_by_key(self.spreadsheet_id).worksheet(sheet_name)
-            nr_rows = len(sheet.get_all_records())
+            sheet = self._get_worksheet(sheet_name)
+            records = cast(List[Dict[Any, Any]], sheet.get_all_records())
         except gspread.SpreadsheetNotFound:
             print(f"Spreadsheet with ID {self.spreadsheet_id} not found.")
         except gspread.WorksheetNotFound:
             print(f"Worksheet '{sheet_name}' not found in the spreadsheet.")
         except Exception as e:
-            print(f"Failed to open the sheet: {e}")
+            print(f"Failed to read worksheet '{sheet_name}': {e}")
         else:
-            return sheet, nr_rows
+            return sheet, records
         return None
 
     def read_sheet_data(self, sheet_name: str = "Sheet1") -> Optional[List[Dict[Any, Any]]]:
@@ -74,20 +84,22 @@ class GoogleSheetsUpdater:
             sheet_name (str): The name of the sheet to read data from. Defaults to 'Sheet1'.
 
         Returns:
-            Optional[List[dict]]: A list of dictionaries representing each row's data, or None if the sheet could not be opened.
+            Optional[List[dict]]: The records, or None if the sheet could not be read.
         """
-        sheet_data = self.open_sheet(sheet_name)
+        sheet_data = self._read_sheet(sheet_name)
         if sheet_data is None:
             return None
 
-        sheet, _ = sheet_data
-        return cast(List[Dict[Any, Any]], sheet.get_all_records())
+        _, records = sheet_data
+        return records
 
     def insert_rows(
         self,
         sheet_name: str = "Papers",
         rows_data: Optional[List[List[Union[str, int, float]]]] = None,
         row: int = 2,
+        *,
+        record_count: Optional[int] = None,
     ) -> None:
         """
         Inserts new rows into the specified sheet starting from the given row index.
@@ -96,29 +108,25 @@ class GoogleSheetsUpdater:
             sheet_name (str): The name of the sheet to update. Defaults to 'Papers'.
             rows_data (Optional[List[List[Union[str, int, float]]]]): A list of lists, each inner list representing row values. Defaults to None.
             row (int): The index at which to start inserting new rows. Defaults to 2.
+            record_count (Optional[int]): The record count from a fresh history read, if available.
 
         Raises:
             ValueError: If rows_data is empty or None.
-            AssertionError: If specified row index is out of sheet's current bounds.
         """
         if rows_data is None or not rows_data:
             e = "Rows data is empty"
             raise ValueError(e)
 
-        sheet_data = self.open_sheet(sheet_name)
-        if sheet_data is None:
-            e = f"Failed to open the specified sheet '{sheet_name}' for inserting rows."
-            raise ValueError(e)
+        if record_count is None:
+            sheet_data = self.open_sheet(sheet_name)
+            if sheet_data is None:
+                e = f"Failed to open the specified sheet '{sheet_name}' for inserting rows."
+                raise ValueError(e)
+            sheet, record_count = sheet_data
+        else:
+            sheet = self._get_worksheet(sheet_name)
 
-        sheet, nr_rows = sheet_data
-
-        # Ensure the row index is within valid bounds (either append or insert)
-        # This causes an error, so it is now commented out. Not sure why it was needed in the first place
-        # if row > nr_rows + 1:
-        #     e = f"Selected row index {row} is too high for the sheet having {nr_rows} rows."
-        #     raise AssertionError(e)
-
-        inherit_from_before = 2 <= row <= nr_rows
+        inherit_from_before = 2 <= row <= record_count
         if len(rows_data) == 1:
             sheet.insert_row(values=rows_data[0], index=row, inherit_from_before=inherit_from_before)
         else:

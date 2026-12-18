@@ -6,6 +6,35 @@ import defusedxml.ElementTree as ET  # Using defusedxml for security
 import pandas as pd
 import requests
 
+PAPER_COLUMNS = ["DOI", "Date", "PostedDate", "IsPreprint", "Title", "Keywords", "Preprint", "URL"]
+
+
+def normalize_keywords(value: object) -> List[str]:
+    """Return unique, nonempty terms in their original order."""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []
+    terms = (term.strip() for term in value if isinstance(term, str))
+    return list(dict.fromkeys(term for term in terms if term))
+
+
+def format_keywords(value: object) -> str:
+    """Format keywords for display, accepting both term lists and legacy strings."""
+    return ", ".join(normalize_keywords(value))
+
+
+def has_abstract(value: object) -> bool:
+    """Check for a nonblank abstract without changing its text."""
+    return isinstance(value, str) and bool(value.strip())
+
+
+def format_paper_columns(articles: pd.DataFrame) -> pd.DataFrame:
+    """Prepare the existing output schema for Sheets, CSV, and publishers."""
+    papers = articles.reindex(columns=PAPER_COLUMNS).copy()
+    papers["Keywords"] = papers["Keywords"].map(format_keywords)
+    return papers
+
 
 class ArticlesProcessor:
     """
@@ -42,12 +71,8 @@ class ArticlesProcessor:
 
     def filter_columns(self) -> None:
         """Filters the DataFrame to include specific columns."""
-        columns = ["databases", "publication_date", "title", "keywords", "url"]
-
-        if self.articles.empty:
-            self.articles = pd.DataFrame(columns=columns)
-        else:
-            self.articles = self.articles.loc[:, columns]
+        columns = ["databases", "publication_date", "title", "keywords", "url", "abstract"]
+        self.articles = self.articles.reindex(columns=columns)
 
     def extract_doi(self) -> None:
         """Extracts DOIs from URLs and adds them as a new column."""
@@ -71,19 +96,14 @@ class ArticlesProcessor:
         """Renames columns and processes keywords."""
         if not self.articles.empty:
             self.articles["Title"] = self.articles["title"]
-            self.articles["Keywords"] = self.articles["keywords"].apply(lambda kws: ", ".join(kw[2:] for kw in kws))
+            self.articles["Keywords"] = self.articles["keywords"].map(normalize_keywords)
+            self.articles["Abstract"] = self.articles["abstract"].astype(object)
             self.articles["URL"] = self.articles["url"]
 
     def select_last_columns(self) -> None:
-        """Selects and rearranges the final set of columns for the DataFrame."""
-        expected_columns = ["DOI", "Date", "PostedDate", "IsPreprint", "Title", "Keywords", "Preprint", "URL"]
-        if self.articles.empty:
-            self.articles["Preprint"] = []
-            # Create empty DataFrame with expected columns
-            self.articles = pd.DataFrame(columns=expected_columns)
-        else:
-            self.articles["Preprint"] = None  # TODO add search for preprint of published articles
-            self.articles = self.articles[expected_columns]
+        """Selects the output columns and the abstract used during filtering."""
+        self.articles["Preprint"] = None  # TODO add search for preprint of published articles
+        self.articles = self.articles.reindex(columns=[*PAPER_COLUMNS, "Abstract"])
 
 
 class PubMedClient:
